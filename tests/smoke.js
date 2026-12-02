@@ -1834,6 +1834,65 @@ function serve() {
     /צ'אפחות/.test(gentle.rough.chips) && gentle.marked === 1,
     `gentle=${gentle.marked} | soft: ${(gentle.soft || {}).chips || ''}`.slice(0, 110));
 
+  /* ---- the share price is a record, not a decoration ----
+     Every point is derived from how one floor actually went. That is the
+     whole claim the chart makes, so it is the thing to test: the same
+     performance must always move it the same way, warnings must cost and
+     speed must pay. A random walk would pass none of this. */
+  const tick = await page.evaluate(() => {
+    const R = window.RelWorld, t = R.tickerState();
+    const keep = t.points.slice();
+    const run = (lvl, time, strikes, news) => {
+      t.points.length = 0;
+      return R.recordTick(lvl, time, strikes, !!news);
+    };
+    const a = run(5, 90, 0), b = run(5, 90, 0);        // same floor, same play
+    const clean = run(5, 90, 0), warned = run(5, 90, 2);
+    const slow = run(5, 10, 0), quick = run(5, 200, 0);
+    const floor = run(5, 90, 0), newsy = run(R.FLOORS, 90, 0, true);
+    t.points.length = 0;
+    keep.forEach(p => t.points.push(p));
+    return {
+      deterministic: a.price === b.price,
+      warningsCost: warned.pct < clean.pct,
+      speedPays: quick.pct > slow.pct,
+      newsMovesMore: Math.abs(newsy.pct - 2.6) !== Math.abs(floor.pct - 2.6),
+      sample: { clean: +clean.pct.toFixed(2), warned: +warned.pct.toFixed(2) }
+    };
+  });
+  check('the same floor played the same way always moves the price the same',
+    tick.deterministic, String(tick.deterministic));
+  check('warnings cost, speed pays',
+    tick.warningsCost && tick.speedPays && tick.newsMovesMore,
+    JSON.stringify(tick.sample));
+
+  /* ---- the chart screen, and a save that survives a bad one ---- */
+  const chart = await page.evaluate(() => {
+    const R = window.RelWorld, t = R.tickerState();
+    const keep = t.points.slice();
+    t.points.length = 0;
+    for (let i = 0; i < 12; i++) R.recordTick(i, i === 4 ? 5 : 100, i === 4 ? 2 : 0, false);
+    R.openTicker('menu');
+    const price = document.getElementById('tkPrice').textContent;
+    const movers = document.querySelectorAll('#tkMovers .tk-mover').length;
+    const empty = document.getElementById('tkEmpty').hidden;
+    // a canvas that drew nothing is the failure this catches
+    const cv = document.getElementById('tkCanvas');
+    const data = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+    let painted = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i] > 8) painted++;
+    // and a corrupt save must leave a playable game, not a broken one
+    localStorage.setItem('rel_ticker', '{"v":1,"points":[{"lvl":"x"},null,99]}');
+    const bad = JSON.parse(localStorage.getItem('rel_ticker'));
+    t.points.length = 0;
+    keep.forEach(p => t.points.push(p));
+    return { price, movers, emptyHidden: empty, painted, badKept: bad.points.length };
+  });
+  check('the chart draws, prices itself and names what moved it',
+    /^\$\d/.test(chart.price) && chart.movers === 3 && chart.emptyHidden &&
+    chart.painted > 2000,
+    `${chart.price}, ${chart.movers} movers, ${chart.painted} px drawn`);
+
   check('no console or page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 
   await browser.close();

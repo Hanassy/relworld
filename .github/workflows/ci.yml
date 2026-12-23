@@ -52,19 +52,21 @@ jobs:
       - name: Smoke test the real game in a browser
         run: node tests/smoke.js
 
-  deploy:
+  # The upload and the deploy are DELIBERATELY two jobs. With both in one,
+  # deploy-pages asks for the artifact a moment after upload-pages-artifact
+  # finalised it and the lookup comes back empty — "No artifacts named
+  # github-pages were found", on an upload step that reported success. It is a
+  # race in the Actions artifact API, not a version problem: it is reported on
+  # v4 and v5 of these actions too, the upstream fix is still open, and a
+  # re-run reproduced it here rather than clearing it. Splitting the jobs puts
+  # a job boundary between the two calls, which is what GitHub's own Pages
+  # starter workflow does.
+  build:
     needs: test
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
-      # a job-level block replaces the defaults outright, so contents: read has
-      # to be restated here or actions/checkout cannot see the repository
       contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       # Stamp the commit onto every asset URL. index.html may be cached by the
@@ -83,5 +85,19 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: .
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      # a job-level block replaces the defaults outright, so contents: read has
+      # to be restated here or actions/checkout cannot see the repository
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
       - id: deploy
         uses: actions/deploy-pages@v4

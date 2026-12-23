@@ -90,6 +90,7 @@
       <button type="button" class="main-btn" id="btnNewCareer">התחל קריירה חדשה</button>
       <button type="button" class="main-btn ghost" id="btnContinue">המשך מקומה <span id="contLvl">1</span></button>
       <button type="button" class="main-btn ghost" id="btnStartupMenu" hidden>🏭 הסטארטאפ שלי</button>
+      <button type="button" class="main-btn ghost" id="btnTickerMenu">📈 המניה</button>
       <button type="button" class="main-btn ghost" id="btnDemo">🎬 דמו</button>
     </div>
 
@@ -195,7 +196,27 @@
     <div class="btn-row">
       <button type="button" class="main-btn" id="btnNext">לקומה הבאה</button>
       <button type="button" class="main-btn ghost" id="btnStartupClear">🏭 הסטארטאפ שלי</button>
+      <button type="button" class="main-btn ghost" id="btnTickerClear">📈 המניה</button>
       <button type="button" class="main-btn ghost" id="btnShareClear">🔗 שתף</button>
+    </div>
+  </div>
+
+  <!-- ===== המניה: מה שהשוק חושב על הקריירה שלך ===== -->
+  <div id="tickerScreen" class="overlayScreen ticker-screen" hidden>
+    <div class="tk-top">
+      <h1>📈 REL · המניה</h1>
+      <div class="tk-quote">
+        <span class="tk-price" id="tkPrice">$100.00</span>
+        <span class="tk-change" id="tkChange"></span>
+      </div>
+    </div>
+    <canvas id="tkCanvas" width="720" height="300" role="img"
+            aria-label="גרף מחיר המניה"></canvas>
+    <p class="tk-empty" id="tkEmpty" hidden>עוד לא נסחרו מניות. סיים קומה, והשוק יגיב.</p>
+    <div class="tk-movers" id="tkMovers"></div>
+    <p class="tk-note">הקו מחושב מהקומות שסיימת: מהירות מעלה, אזהרות מורידות, ומשימת חדשות מזיזה חזק יותר לשני הכיוונים.</p>
+    <div class="btn-row">
+      <button type="button" class="main-btn" id="btnTickerBack">חזרה</button>
     </div>
   </div>
 

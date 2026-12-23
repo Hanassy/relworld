@@ -83,6 +83,56 @@
     };
   }
   let startup = loadStartup();
+
+  /* ======================= the share price =======================
+     The company is listed, and the line is what the market makes of your
+     career. It is DERIVED, not simulated: every point is computed from how
+     one floor actually went, so the same performance always moves it the
+     same way and the chart is a record rather than a decoration. A random
+     walk would look livelier and mean nothing.
+
+     What moves it, per cleared floor:
+       clearing it      + a base, because you delivered
+       seconds left     + a little, because you were quick
+       each warning     - a lot, because the board reads those
+       a news mission   a bigger jolt either way, the way real news moves one
+     plus a wobble seeded by the floor index, so it is deterministic: the
+     same floor played the same way always draws the same bar. */
+  const TK_KEY = 'rel_ticker', TK_VERSION = 1, TK_OPEN = 100, TK_MAX = 400;
+
+  function loadTicker() {
+    const empty = { v: TK_VERSION, points: [] };
+    const raw = store.get(TK_KEY, null);
+    if (!raw || typeof raw !== 'object' || raw.v !== TK_VERSION) return empty;
+    if (!Array.isArray(raw.points)) return empty;
+    const points = raw.points
+      .filter(pt => pt && Number.isFinite(pt.price) && Number.isFinite(pt.lvl))
+      .slice(-TK_MAX)                  // a long career, not an unbounded file
+      .map(pt => ({ lvl: pt.lvl, price: pt.price, move: Number(pt.move) || 0,
+                    why: String(pt.why || '').slice(0, 60) }));
+    return { v: TK_VERSION, points };
+  }
+  let ticker = loadTicker();
+  const tickerPrice = () =>
+    ticker.points.length ? ticker.points[ticker.points.length - 1].price : TK_OPEN;
+
+  /** Append the market's reaction to the floor just cleared. */
+  function recordTick(level, timeLeft, strikes, news) {
+    const was = tickerPrice();
+    const rnd = mulberry32(9001 + level * 31);
+    const pct = 2.6
+      + Math.min(4, Math.round(timeLeft) * 0.02)
+      - strikes * 4
+      + (rnd() - 0.5) * (news ? 9 : 4);
+    const price = Math.max(1, +(was * (1 + pct / 100)).toFixed(2));
+    ticker.points.push({
+      lvl: level, price, move: +(price - was).toFixed(2),
+      why: (STORY[level] && STORY[level].subtitle) || ''
+    });
+    if (ticker.points.length > TK_MAX) ticker.points = ticker.points.slice(-TK_MAX);
+    store.set(TK_KEY, ticker);
+    return { price, pct };
+  }
   const saveStartup = () => store.set(SU_KEY, startup);
   const built = () => (STARTUP ? STARTUP.builtFrom(startup.owned) : []);
   /** The perks in force, collapsed into one object the floor can read. */
@@ -1156,7 +1206,8 @@
   const SCREENS = {
     menu: $('startScreen'), opening: $('openingScreen'), briefing: $('briefingScreen'),
     clear: $('clearScreen'), paused: $('pauseScreen'), over: $('overScreen'),
-    legal: $('legalScreen'), news: $('newsScreen'), startup: $('startupScreen')
+    legal: $('legalScreen'), news: $('newsScreen'), startup: $('startupScreen'),
+    ticker: $('tickerScreen')
   };
 
   /* ======================= credit, sharing, notice =======================
@@ -2142,6 +2193,7 @@
     startup.fund += pay;
     saveStartup();
     S.lastPay = pay;
+    S.lastTick = recordTick(S.level, S.timeLeft, S.strikes, isNews(S.level));
 
     addText(S.player.x, S.player.y, 'קודמת!', '#0f0');
     addParticles(S.player.x, S.player.y, '#0f0', 60);
@@ -2151,8 +2203,13 @@
       `<div class="good">⏳ בונוס זמן: +${timeBonus}</div>`,
       `<div class="good">🛡️ בונוס ללא אזהרות: +${strikeBonus}</div>`,
       `<div>📈 ניקוד מצטבר: <b>${S.score}</b></div>`,
-      `<div class="good">🏭 לקופת הסטארטאפ: +₪${S.lastPay}</div>`
-    ].join('');
+      `<div class="good">🏭 לקופת הסטארטאפ: +₪${S.lastPay}</div>`,
+      S.lastTick
+        ? `<div class="${S.lastTick.pct >= 0 ? 'good' : 'bad'}">📈 המניה: ` +
+          `${S.lastTick.pct >= 0 ? '+' : ''}${S.lastTick.pct.toFixed(1)}% ` +
+          `→ $${S.lastTick.price.toFixed(2)}</div>`
+        : ''
+    ].filter(Boolean).join('');
     refreshStartupButton();
     /* A news mission signs off with its own punchline before the real quote.
        Both are read aloud as one script, so the read-along runs straight
@@ -3919,6 +3976,140 @@
     b.textContent = `🏭 הסטארטאפ שלי (₪${startup.fund.toLocaleString('he-IL')})`;
   }
 
+  /* ======================= the chart =======================
+     One line, left to right, drawn from the points recordTick already wrote.
+     The colour follows the direction of the career rather than the brand's:
+     a red line that means "doing well" is a chart nobody reads twice. */
+
+  const tkCanvas = $('tkCanvas');
+  const tkCtx = tkCanvas ? tkCanvas.getContext('2d') : null;
+
+  function drawTicker() {
+    if (!tkCtx) return;
+    const W = tkCanvas.width, H = tkCanvas.height;
+    const pts = ticker.points;
+    tkCtx.clearRect(0, 0, W, H);
+
+    const PAD_L = 46, PAD_R = 14, PAD_T = 16, PAD_B = 24;
+    const plotW = W - PAD_L - PAD_R, plotH = H - PAD_T - PAD_B;
+
+    // the opening price is part of the series: a career starts somewhere
+    const series = [TK_OPEN].concat(pts.map(p => p.price));
+    let lo = Math.min.apply(null, series), hi = Math.max.apply(null, series);
+    if (hi - lo < 1) { hi += 1; lo -= 1; }           // a flat line still needs a band
+    const pad = (hi - lo) * 0.12; lo -= pad; hi += pad;
+    const xAt = i => PAD_L + (series.length === 1 ? plotW / 2
+      : (i / (series.length - 1)) * plotW);
+    const yAt = v => PAD_T + plotH - ((v - lo) / (hi - lo)) * plotH;
+
+    // grid and the price axis
+    tkCtx.save();
+    tkCtx.strokeStyle = 'rgba(255,255,255,0.07)';
+    tkCtx.fillStyle = '#6a8294';
+    tkCtx.font = '10px Arial';
+    tkCtx.textAlign = 'right';
+    tkCtx.textBaseline = 'middle';
+    tkCtx.direction = 'ltr';
+    for (let i = 0; i <= 4; i++) {
+      const v = lo + ((hi - lo) * i) / 4, y = yAt(v);
+      tkCtx.beginPath(); tkCtx.moveTo(PAD_L, y); tkCtx.lineTo(W - PAD_R, y); tkCtx.stroke();
+      tkCtx.fillText('$' + v.toFixed(0), PAD_L - 6, y);
+    }
+    // the line you floated at, so every move is read against it
+    const yOpen = yAt(TK_OPEN);
+    tkCtx.setLineDash([4, 4]);
+    tkCtx.strokeStyle = 'rgba(154,221,255,0.35)';
+    tkCtx.beginPath(); tkCtx.moveTo(PAD_L, yOpen); tkCtx.lineTo(W - PAD_R, yOpen); tkCtx.stroke();
+    tkCtx.setLineDash([]);
+    tkCtx.restore();
+
+    const up = series[series.length - 1] >= TK_OPEN;
+    const hue = up ? '#3ab87a' : '#ff5555';
+
+    // the area under the line, then the line
+    tkCtx.save();
+    const grad = tkCtx.createLinearGradient(0, PAD_T, 0, PAD_T + plotH);
+    grad.addColorStop(0, up ? 'rgba(58,184,122,0.32)' : 'rgba(255,85,85,0.3)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    tkCtx.beginPath();
+    series.forEach((v, i) => (i ? tkCtx.lineTo(xAt(i), yAt(v)) : tkCtx.moveTo(xAt(i), yAt(v))));
+    tkCtx.lineTo(xAt(series.length - 1), PAD_T + plotH);
+    tkCtx.lineTo(xAt(0), PAD_T + plotH);
+    tkCtx.closePath();
+    tkCtx.fillStyle = grad; tkCtx.fill();
+
+    tkCtx.beginPath();
+    series.forEach((v, i) => (i ? tkCtx.lineTo(xAt(i), yAt(v)) : tkCtx.moveTo(xAt(i), yAt(v))));
+    tkCtx.strokeStyle = hue; tkCtx.lineWidth = 2;
+    tkCtx.lineJoin = 'round'; tkCtx.lineCap = 'round';
+    tkCtx.shadowColor = hue; tkCtx.shadowBlur = 8;
+    tkCtx.stroke();
+    tkCtx.restore();
+
+    /* The sharpest move gets a marker and a label, because the one thing a
+       player wants from this chart is "which floor did that". */
+    if (pts.length) {
+      let worst = 0;
+      pts.forEach((p, i) => { if (Math.abs(p.move) > Math.abs(pts[worst].move)) worst = i; });
+      const p = pts[worst], x = xAt(worst + 1), y = yAt(p.price);
+      tkCtx.save();
+      tkCtx.fillStyle = p.move >= 0 ? '#3ab87a' : '#ff5555';
+      tkCtx.beginPath(); tkCtx.arc(x, y, 4, 0, Math.PI * 2); tkCtx.fill();
+      tkCtx.font = 'bold 10px Arial';
+      tkCtx.textBaseline = 'bottom';
+      tkCtx.textAlign = x > W / 2 ? 'right' : 'left';
+      tkCtx.fillText(`${p.move >= 0 ? '+' : ''}${p.move.toFixed(2)}`,
+                     x + (x > W / 2 ? -7 : 7), y - 6);
+      tkCtx.restore();
+    }
+
+    // the last dot, so the eye lands on where you are now
+    const lx = xAt(series.length - 1), ly = yAt(series[series.length - 1]);
+    tkCtx.save();
+    tkCtx.fillStyle = hue; tkCtx.shadowColor = hue; tkCtx.shadowBlur = 10;
+    tkCtx.beginPath(); tkCtx.arc(lx, ly, 3.5, 0, Math.PI * 2); tkCtx.fill();
+    tkCtx.restore();
+  }
+
+  function renderTicker() {
+    const pts = ticker.points;
+    const price = tickerPrice();
+    const diff = price - TK_OPEN, pct = (diff / TK_OPEN) * 100;
+    $('tkPrice').textContent = '$' + price.toFixed(2);
+    const ch = $('tkChange');
+    ch.textContent = pts.length
+      ? `${diff >= 0 ? '▲' : '▼'} ${Math.abs(diff).toFixed(2)} (${diff >= 0 ? '+' : ''}${pct.toFixed(1)}%) מההנפקה`
+      : 'טרם נסחרה';
+    ch.className = 'tk-change ' + (diff >= 0 ? 'up' : 'down');
+    $('tkEmpty').hidden = pts.length > 0;
+
+    // the three sharpest moves, each named by the floor that caused it
+    const box = $('tkMovers');
+    box.textContent = '';
+    pts.slice()
+      .sort((a, b) => Math.abs(b.move) - Math.abs(a.move))
+      .slice(0, 3)
+      .forEach(p => {
+        const el = document.createElement('div');
+        el.className = 'tk-mover ' + (p.move >= 0 ? 'up' : 'down');
+        const amt = document.createElement('b');
+        amt.textContent = `${p.move >= 0 ? '+' : ''}${p.move.toFixed(2)}`;
+        const nm = document.createElement('span');
+        nm.textContent = isNews(p.lvl) ? `📺 ${p.why}` : `קומה ${p.lvl + 1} · ${p.why}`;
+        el.append(amt, nm);
+        box.appendChild(el);
+      });
+    drawTicker();
+  }
+
+  function openTicker(from) {
+    S.tickerFrom = from || 'menu';
+    S.state = 'ticker';
+    renderTicker();
+    showScreen('ticker');
+    track('ticker-open');
+  }
+
   function renderMenu() {
     const frag = document.createDocumentFragment();
     for (let i = 0; i < FLOORS; i++) {
@@ -3999,6 +4190,12 @@
     } else {
       openBriefing(S.level + 1, false);
     }
+  });
+  $('btnTickerMenu').addEventListener('click', () => openTicker('menu'));
+  $('btnTickerClear').addEventListener('click', () => openTicker('clear'));
+  $('btnTickerBack').addEventListener('click', () => {
+    if (S.tickerFrom === 'clear') { S.state = 'clear'; showScreen('clear'); }
+    else toMenu();
   });
   $('btnStartupClear').addEventListener('click', () => openStartup('clear'));
   $('btnStartupMenu').addEventListener('click', () => openStartup('menu'));
@@ -4139,6 +4336,7 @@
                       SHELL_TOP, SHELL_BOT, ZH, TH, LEVELS, activeFloorForLevel,
                       NEWS, openNews, newsIndex, isNews, renderNewsPanel, tryMove,
                       openStartup, buyPart, perks, built,
+                      openTicker, recordTick, tickerState: () => ticker, TK_OPEN,
                       startDemo, stopDemo, setZoom,
                       startupState: () => startup, STARTUP };
 
